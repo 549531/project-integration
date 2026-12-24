@@ -144,9 +144,7 @@ async def hourly_statistics(request, device_id, property):
             opts["opt_start_seq"] = last["seq"]
         except:
             opts["deliver_policy"] = nats.js.api.DeliverPolicy.BY_START_TIME
-            opts["opt_start_time"] = (
-                datetime.now(UTC) - timedelta(days=7)
-            ).isoformat()
+            opts["opt_start_time"] = (datetime.now(UTC) - timedelta(days=7)).isoformat()
 
         conf = nats.js.api.ConsumerConfig(
             mem_storage=True,
