@@ -1,9 +1,10 @@
-from datetime import datetime, timedelta, timezone
-from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
-from random import randint
-import json
 import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from random import randint
+
 import nats
+from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
 
 # Create your views here.
 
@@ -34,7 +35,7 @@ async def property_live(request, device_id, property):
         except:
             opts["deliver_policy"] = nats.js.api.DeliverPolicy.BY_START_TIME
             opts["opt_start_time"] = (
-                datetime.now(timezone.utc) - timedelta(minutes=2)
+                datetime.now(UTC) - timedelta(minutes=2)
             ).isoformat()
 
         conf = nats.js.api.ConsumerConfig(
@@ -94,7 +95,7 @@ async def csv_export(request, device_id, property):
             mem_storage=True,
             ack_policy=nats.js.api.AckPolicy.NONE,
             deliver_policy=nats.js.api.DeliverPolicy.BY_START_TIME,
-            opt_start_time=(datetime.now(timezone.utc) - timedelta(days=7)).isoformat(),
+            opt_start_time=(datetime.now(UTC) - timedelta(days=7)).isoformat(),
         )
         sub = await js.pull_subscribe(f"devices.{device_id}.{property}", config=conf)
 
@@ -144,7 +145,7 @@ async def hourly_statistics(request, device_id, property):
         except:
             opts["deliver_policy"] = nats.js.api.DeliverPolicy.BY_START_TIME
             opts["opt_start_time"] = (
-                datetime.now(timezone.utc) - timedelta(days=7)
+                datetime.now(UTC) - timedelta(days=7)
             ).isoformat()
 
         conf = nats.js.api.ConsumerConfig(
