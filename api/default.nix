@@ -5,6 +5,7 @@
       make-shells.default = {
         packages = [
           pkgs.uv
+          pkgs.valkey
         ];
       };
 

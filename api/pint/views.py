@@ -1,78 +1,83 @@
-import asyncio
 import json
-from datetime import UTC, datetime, timedelta
+import time
+from datetime import datetime
 from random import randint
+from typing import cast
 
-import nats
+from aiomqtt import Client
 from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
+from valkey.asyncio import Valkey
+
+from pint.mqtt import mqtt_ensure
 
 # Create your views here.
 
 
-def index(request):
+valkey = Valkey()
+
+
+async def mqtt_worker(mqtt: Client) -> None:
+    async for msg in mqtt.messages:
+        stream = msg.topic.value.replace("/", ":")
+        payload = {"ts": time.time(), "value": int(msg.payload)}
+        # print("xadd", stream, payload)
+        await valkey.xadd(stream, payload)
+
+
+def index(_request):
     return HttpResponse("hi world")
 
 
-def property(request, device_id, property):
+def property(_request, _device_id, _property):
     values = [randint(0, 100) for _ in range(500)]
     return JsonResponse({"values": values})
 
 
 async def property_live(request, device_id, property):
+    mqtt = await mqtt_ensure(mqtt_worker)
+    await mqtt.subscribe(f"devices/{device_id}/{property}", 1)
+
     async def response():
-        nc = await nats.connect(
-            servers="tls://jarkad.net.eu.org",
-            tls_handshake_first=True,
-            user="pint",
-            password="pint",
-        )
-        js = nc.jetstream()
-
-        opts = {}
         try:
-            opts["deliver_policy"] = nats.js.api.DeliverPolicy.BY_START_SEQUENCE
-            opts["opt_start_seq"] = int(request.headers["last-event-id"])
-        except:
-            opts["deliver_policy"] = nats.js.api.DeliverPolicy.BY_START_TIME
-            opts["opt_start_time"] = (
-                datetime.now(UTC) - timedelta(minutes=2)
-            ).isoformat()
+            cursor = cast(bytes, request.headers["last-event-id"])
+        except KeyError:
+            cursor = b"-"
 
-        conf = nats.js.api.ConsumerConfig(
-            mem_storage=True,
-            ack_policy=nats.js.api.AckPolicy.NONE,
-            **opts,
-        )
-        sub = await js.pull_subscribe(f"devices.{device_id}.{property}", config=conf)
+        stream = f"devices:{device_id}:{property}"
 
-        try:
-            while msgs := await sub.fetch(batch=1024):
-                res = {
-                    "data": [
-                        {
-                            "name": int(msg.metadata.timestamp.timestamp() * 1000),
-                            "value": [
-                                int(msg.metadata.timestamp.timestamp() * 1000),
-                                float(msg.data),
-                            ],
-                        }
-                        for msg in msgs
-                    ]
-                }
-                if msgs:
-                    yield "id: "
-                    yield msgs[-1].metadata.sequence.stream
-                    yield "\n"
-                yield "data: "
-                yield json.dumps(res)
-                yield "\n\n"
-        except TimeoutError:
-            yield "\n\n"
-        except asyncio.CancelledError:
-            pass
+        msgs = cast(
+            list[tuple[bytes, dict[bytes, bytes]]],
+            await valkey.xrevrange(stream, "+", cursor, 1024),
+        )[::-1]
 
-        await sub.unsubscribe()
-        await nc.close()
+        while True:
+            cursor = msgs[-1][0]
+
+            points = []
+            for msg in msgs:
+                timestamp = int(float(msg[1][b"ts"].decode()) * 1000)
+                value = float(msg[1][b"value"].decode())
+                point = {"name": timestamp, "value": [timestamp, value]}
+                points.append(point)
+            res = {"data": points}
+
+            yield f"""
+id: {cursor}
+data: {json.dumps(res)}
+
+        """
+
+            batch = cast(
+                list[tuple[bytes, list[tuple[bytes, dict[bytes, bytes]]]]],
+                await valkey.xread(
+                    count=1024,
+                    block=1000,
+                    streams={stream: cursor},
+                ),
+            )
+            if not batch:
+                return
+            msgs = batch[0][1]
 
     return StreamingHttpResponse(
         response(),
@@ -81,38 +86,29 @@ async def property_live(request, device_id, property):
     )
 
 
-async def csv_export(request, device_id, property):
+async def csv_export(_request, device_id, property):
     async def response():
-        nc = await nats.connect(
-            servers="tls://jarkad.net.eu.org",
-            tls_handshake_first=True,
-            user="pint",
-            password="pint",
-        )
-        js = nc.jetstream()
-
-        conf = nats.js.api.ConsumerConfig(
-            mem_storage=True,
-            ack_policy=nats.js.api.AckPolicy.NONE,
-            deliver_policy=nats.js.api.DeliverPolicy.BY_START_TIME,
-            opt_start_time=(datetime.now(UTC) - timedelta(days=7)).isoformat(),
-        )
-        sub = await js.pull_subscribe(f"devices.{device_id}.{property}", config=conf)
+        stream = f"devices:{device_id}:{property}"
 
         yield "time,value\n"
-        try:
-            while msgs := await sub.fetch(batch=1024, timeout=0.1):
-                for msg in msgs:
-                    time = msg.metadata.timestamp.strftime("%F %T")
-                    value = float(msg.data)
-                    yield f"{time},{value}\n"
-        except TimeoutError:
-            pass
-        except asyncio.CancelledError:
-            pass
 
-        await sub.unsubscribe()
-        await nc.close()
+        batch = cast(
+            list[tuple[bytes, dict[bytes, bytes]]],
+            await valkey.xrange(stream, count=10),
+        )
+
+        while batch:
+            for msg in batch:
+                timestamp = float(msg[1][b"ts"])
+                time = datetime.fromtimestamp(timestamp).strftime("%F %T")
+                value = float(msg[1][b"value"])
+                yield f"{time},{value}\n"
+
+            cursor = b"(" + batch[-1][0]
+            batch = cast(
+                list[tuple[bytes, dict[bytes, bytes]]],
+                await valkey.xrange(stream, min=cursor, count=10),
+            )
 
     return StreamingHttpResponse(
         response(),
@@ -122,60 +118,53 @@ async def csv_export(request, device_id, property):
 
 
 async def hourly_statistics(request, device_id, property):
+    mqtt = await mqtt_ensure(mqtt_worker)
+    await mqtt.subscribe(f"devices/{device_id}/{property}", 1)
+
     async def response():
-        nc = await nats.connect(
-            servers="tls://jarkad.net.eu.org",
-            tls_handshake_first=True,
-            user="pint",
-            password="pint",
-        )
-        js = nc.jetstream()
+        try:
+            cursor = cast(bytes, request.headers["last-event-id"])
+        except KeyError:
+            cursor = b"-"
+
+        stream = f"devices:{device_id}:{property}"
+
+        msgs = cast(
+            list[tuple[bytes, dict[bytes, bytes]]],
+            await valkey.xrevrange(stream, "+", cursor, 1024),
+        )[::-1]
 
         size = 24
-        sum = [0] * size
-        count = [0] * size
-        res = [0] * size
+        sum = [0.0] * size
+        count = [0.0] * size
 
-        opts = {}
-        try:
-            last = json.loads(request.headers["last-event-id"])
-            res = last["res"]
-            opts["deliver_policy"] = nats.js.api.DeliverPolicy.BY_START_SEQUENCE
-            opts["opt_start_seq"] = last["seq"]
-        except:
-            opts["deliver_policy"] = nats.js.api.DeliverPolicy.BY_START_TIME
-            opts["opt_start_time"] = (datetime.now(UTC) - timedelta(days=7)).isoformat()
+        while True:
+            cursor = msgs[-1][0]
 
-        conf = nats.js.api.ConsumerConfig(
-            mem_storage=True,
-            ack_policy=nats.js.api.AckPolicy.NONE,
-            **opts,
-        )
-        sub = await js.pull_subscribe(f"devices.{device_id}.{property}", config=conf)
+            for msg in msgs:
+                time = datetime.fromtimestamp(float(msg[1][b"ts"])).hour
+                value = float(msg[1][b"value"])
+                sum[time] += value
+                count[time] += 1
 
-        try:
-            while msgs := await sub.fetch(batch=1024):
-                for msg in msgs:
-                    time = msg.metadata.timestamp.hour
-                    value = float(msg.data)
-                    sum[time] += value
-                    count[time] += 1
-                    res[time] = sum[time] / count[time]
-                if msgs:
-                    seq = msgs[-1].metadata.sequence.stream
-                    yield "id: "
-                    yield json.dumps({"seq": seq, "res": res})
-                    yield "\n"
-                yield "data: "
-                yield json.dumps({"data": [res]})
-                yield "\n\n"
-        except TimeoutError:
-            yield "\n\n"
-        except asyncio.CancelledError:
-            pass
+            res = [[s / c if c > 0 else 0 for s, c in zip(sum, count)]]
+            yield f"""
+id: {cursor}
+data: {json.dumps({"data": res})}
 
-        await sub.unsubscribe()
-        await nc.close()
+        """
+
+            batch = cast(
+                list[tuple[bytes, list[tuple[bytes, dict[bytes, bytes]]]]],
+                await valkey.xread(
+                    count=1024,
+                    block=1000,
+                    streams={stream: cursor},
+                ),
+            )
+            if not batch:
+                return
+            msgs = batch[0][1]
 
     return StreamingHttpResponse(
         response(),
