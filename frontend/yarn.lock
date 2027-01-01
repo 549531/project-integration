@@ -1794,7 +1794,7 @@ __metadata:
     echarts: "npm:^6.1.0"
     tailwindcss: "npm:^4.1.5"
     typescript: "npm:~5.7.2"
-    typescript-language-server: "npm:^4.3.4"
+    typescript-language-server: "npm:^6.1.0"
     vite: "npm:^7.3.5"
     vue: "npm:^3.5.13"
     vue-tsc: "npm:^2.2.8"
@@ -2031,12 +2031,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"typescript-language-server@npm:^4.3.4":
-  version: 4.4.1
-  resolution: "typescript-language-server@npm:4.4.1"
+"typescript-language-server@npm:^6.1.0":
+  version: 6.1.0
+  resolution: "typescript-language-server@npm:6.1.0"
   bin:
     typescript-language-server: lib/cli.mjs
-  checksum: 10c0/69deffbbea0ff4ff3bae4c5be7a4b0ea136bb56156eeeab156394b7a2bbcb442e4353d58159d730e0297f0586ff66d62146f45c7141d0cd0c2f994944f628860
+  checksum: 10c0/8e6b99156d54810cbf5699ffb791f99d689fc2f4f31fa26b1a07f7fb4db8f5496c478299af56d60df803d8992e950b8a59684270c7861ec56595a23ea9688dd9
   languageName: node
   linkType: hard
 
